@@ -234,7 +234,7 @@
       });
   }
 
-  try { var last = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); if (last && last.items) apply(last); } catch (e) {}
+  try { var last = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); /* snapshot: never show a remembered older playlist on load */ } catch (e) {}
   poll();
 })();
 </script>
