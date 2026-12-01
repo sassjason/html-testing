@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta name="robots" content="noindex, nofollow">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Signage</title>
+<style>
+  @font-face { font-family: "United Sans Cond Heavy"; src: url("/html-testing/fonts/UnitedSansCdHv.otf") format("opentype"); }
+  @font-face { font-family: "United Sans Cond Med";   src: url("/html-testing/fonts/UnitedSansCdMd.otf") format("opentype"); }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  /* Fixed 1920x1080 stage, scaled to whatever the player gives us. */
+  #stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; background: #000; overflow: hidden; }
+  .slide { position: absolute; inset: 0; opacity: 0; transition: opacity var(--fade, 800ms) ease-in-out; overflow: hidden; }
+  .slide.on { opacity: 1; }
+  .slide > img, .slide > video, .slide > iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; object-fit: cover; background: #000; }
+  #dbg { position: fixed; left: 8px; bottom: 8px; font: 14px/1.4 monospace; color: #fff; background: rgba(0,0,0,.7); padding: 6px 10px; display: none; z-index: 9; white-space: pre; }
+
+  /* ---- text slides ---- */
+  .txt { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 120px 160px; box-sizing: border-box; font-family: "United Sans Cond Heavy", "Arial Narrow", sans-serif; text-transform: uppercase; }
+  .txt.black { background: #000; color: #fff; }
+  .txt.purple { background: #3b1f6b; color: #fff; }
+  .txt.white { background: #fff; color: #000; }
+  .txt .h { font-size: 150px; line-height: .95; }
+  .txt .b { font-size: 64px; margin-top: 40px; font-family: "United Sans Cond Med", "Arial Narrow", sans-serif; }
+  .txt .s { font-size: 44px; margin-top: 48px; opacity: .8; font-style: italic; }
+
+  /* ---- built-in matchup ---- */
+  .mu { background: radial-gradient(1400px 800px at 50% 40%, #1d1d20 0%, #0a0a0b 70%); color: #fff; font-family: "United Sans Cond Heavy", "Arial Narrow", sans-serif; text-transform: uppercase; }
+  .mu .bar { position: absolute; left: 0; right: 0; top: 0; height: 18px; background: #e03a3e; }
+  .mu .kick { position: absolute; top: 90px; width: 100%; text-align: center; font-size: 56px; letter-spacing: .12em; color: #e03a3e; }
+  .mu .logos { position: absolute; top: 230px; left: 0; right: 0; display: flex; align-items: center; justify-content: center; gap: 120px; }
+  .mu .logos img { width: 480px; height: 480px; object-fit: contain; }
+  .mu .vs { font-size: 120px; color: #fff; }
+  .mu .name { position: absolute; top: 740px; width: 100%; text-align: center; font-size: 110px; }
+  .mu .when { position: absolute; top: 880px; width: 100%; text-align: center; font-size: 60px; letter-spacing: .06em; font-family: "United Sans Cond Med", "Arial Narrow", sans-serif; }
+  .mu .where { position: absolute; top: 960px; width: 100%; text-align: center; font-size: 40px; opacity: .7; font-family: "United Sans Cond Med", "Arial Narrow", sans-serif; }
+  /* matchup over a designer's plate: just the live data on top */
+  .mu.plated { background: #000 center/cover no-repeat; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="dbg"></div>
+<script>
+(function () {
+  'use strict';
+  var qs = new URLSearchParams(location.search);
+  var BASE = '/html-testing'; var token = location.pathname.slice(BASE.length).split('/')[2];
+  var FADE = parseInt(qs.get('fade') || '800', 10);
+  var AT = qs.get('at');                                  // preview: ?at=2026-12-02T18:00:00-08:00
+  var DEBUG = qs.has('debug');
+  var CACHE_KEY = 'signage-last-' + token;
+  var stage = document.getElementById('stage'), dbg = document.getElementById('dbg');
+  document.documentElement.style.setProperty('--fade', FADE + 'ms');
+
+  function fit() {
+    var s = Math.min(innerWidth / 1920, innerHeight / 1080);
+    stage.style.transform = 'translate(' + ((innerWidth - 1920 * s) / 2) + 'px,' + ((innerHeight - 1080 * s) / 2) + 'px) scale(' + s + ')';
+  }
+  addEventListener('resize', fit); fit();
+
+  var items = [], sig = '', idx = -1, cur = null, timer = null, slides = {};
+
+  // Tell the admin when something goes wrong on this screen. Never throws, never loops:
+  // each distinct message is sent at most once a minute, and the server rate-limits too.
+  var lastReport = {};
+  function report(place, message, detail) { if (true) return;
+    try {
+      var k = place + message, now = Date.now();
+      if (lastReport[k] && now - lastReport[k] < 60000) return;
+      lastReport[k] = now;
+      var body = JSON.stringify({ place: place, message: String(message).slice(0, 300), detail: String(detail || '').slice(0, 500) });
+      var url = '/l/' + token + '/log';
+      if (!(navigator.sendBeacon && navigator.sendBeacon(url, new Blob([body], { type: 'text/plain' })))) {
+        fetch(url, { method: 'POST', body: body, keepalive: true });
+      }
+    } catch (e) { /* ignore */ }
+  }
+  addEventListener('error', function (ev) { report('script', ev.message || 'script error', (ev.filename || '') + ':' + (ev.lineno || '')); });
+  addEventListener('unhandledrejection', function (ev) { report('script', 'unhandled promise rejection', ev.reason && (ev.reason.message || ev.reason)); });
+  var pollFails = 0;
+
+  function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+  function fmtDate(iso) {
+    var p = iso.split('-').map(Number);
+    return new Date(Date.UTC(p[0], p[1] - 1, p[2])).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
+  }
+  function fmtTime(hm) {
+    var a = hm.split(':').map(Number), h = a[0];
+    return (h % 12 || 12) + ':' + String(a[1]).padStart(2, '0') + ' ' + (h < 12 ? 'AM' : 'PM');
+  }
+
+  // ---- slide factories ------------------------------------------------------
+  function build(it, only) {
+    var el = document.createElement('div'); el.className = 'slide';
+    if (it.type === 'image') {
+      var im = new Image(); im.src = it.url; im.alt = '';
+      im.onerror = function () { report('image', 'Image failed to load: ' + it.name, it.url); };
+      el.appendChild(im);
+    } else if (it.type === 'video') {
+      var v = document.createElement('video');
+      v.src = it.url; v.muted = true; v.playsInline = true; v.preload = 'auto'; v.loop = !!only;
+      v.addEventListener('error', function () { report('video', 'Video failed to load: ' + it.name, 'code ' + (v.error ? v.error.code : '?') + ' ' + it.url); });
+      el.appendChild(v);
+    } else if (it.type === 'url') {
+      var f = document.createElement('iframe'); f.src = it.config.url; f.setAttribute('scrolling', 'no'); el.appendChild(f);
+    } else if (it.type === 'text') {
+      var c = it.config;
+      el.className += ' txt ' + (c.theme || 'black');
+      el.innerHTML = (c.headline ? '<div class="h">' + esc(c.headline) + '</div>' : '') +
+        (c.body ? '<div class="b">' + esc(c.body) + '</div>' : '') +
+        (c.source ? '<div class="s">' + esc(c.source) + '</div>' : '');
+      fitText(el);
+    } else if (it.type === 'matchup') {
+      var g = it.game, plated = !!it.url;
+      el.className += ' mu' + (plated ? ' plated' : '');
+      if (plated) el.style.backgroundImage = 'url("' + it.url + '")';
+      var por = 'https://a.espncdn.com/i/teamlogos/nba/500/por.png';
+      el.innerHTML = plated ? '' :
+        '<div class="bar"></div><div class="kick">' + (g.today ? 'GAME DAY' : 'NEXT GAME') + '</div>' +
+        '<div class="logos"><img src="' + por + '" alt=""><div class="vs">VS</div>' + (g.logo ? '<img src="' + esc(g.logo) + '" alt="">' : '') + '</div>' +
+        '<div class="name">' + esc(g.opponent) + '</div>' +
+        '<div class="when">' + esc(fmtDate(g.date)) + ' &nbsp;|&nbsp; ' + esc(fmtTime(g.time)) + '</div>' +
+        '<div class="where">' + esc(g.venue || '') + '</div>';
+    }
+    stage.appendChild(el);
+    return el;
+  }
+  // shrink a text block's headline until it fits (never clip a long quote)
+  function fitText(el) {
+    var h = el.querySelector('.h'); if (!h) return;
+    el.style.visibility = 'hidden'; el.style.opacity = 0;
+    requestAnimationFrame(function () {
+      var size = 150;
+      while (size > 40 && (el.scrollHeight > 1080 || h.scrollWidth > 1600)) { size -= 6; h.style.fontSize = size + 'px'; }
+      el.style.visibility = '';
+      el.style.opacity = '';
+    });
+  }
+
+  function key(it) { return it.id + '|' + it.v + '|' + JSON.stringify(it.game || it.config || {}) + '|' + it.url; }
+
+  function show(i) {
+    var it = items[i]; if (!it) return;
+    var k = key(it);
+    var s = slides[k];
+    if (!s) { s = slides[k] = { el: build(it, items.length === 1), it: it }; }
+    var prev = cur;
+    if (prev && prev.el !== s.el) {
+      var pe = prev.el;
+      setTimeout(function () { pe.classList.remove('on'); if (pe.querySelector('video')) pe.querySelector('video').pause(); }, FADE + 80);
+    }
+    var vid = s.el.querySelector('video');
+    if (vid) { try { vid.currentTime = 0; vid.play().catch(function () {}); } catch (e) {} }
+    s.el.style.zIndex = Date.now() % 1e9;
+    s.el.classList.add('on');
+    cur = s; idx = i;
+    clearTimeout(timer);
+    if (items.length === 1) { if (DEBUG) paint(); return; }          // nothing to rotate to
+    if (it.type === 'video' && !(it.seconds > 0)) {
+      var fallback = setTimeout(next, 120000);                       // safety if 'ended' never fires
+      vid.onended = function () { clearTimeout(fallback); next(); };
+    } else {
+      timer = setTimeout(next, Math.max(2, it.seconds || 10) * 1000);
+    }
+    if (DEBUG) paint();
+  }
+  function next() { if (items.length) show((idx + 1) % items.length); }
+
+  function paint() {
+    dbg.style.display = 'block';
+    dbg.textContent = (window.__pl ? window.__pl.link.name + '  |  ' + window.__pl.at : '') +
+      '\nitem ' + (idx + 1) + '/' + items.length + (cur ? '  ' + cur.it.type + ': ' + cur.it.name : '') +
+      '\n' + items.map(function (x, n) { return (n === idx ? '> ' : '  ') + x.name + ' (' + x.type + ')'; }).join('\n');
+  }
+
+  // ---- playlist sync (never blank on a network blip: keep the last good list) -
+  function apply(pl) {
+    window.__pl = pl;
+    var nsig = JSON.stringify(pl.items.map(key));
+    if (nsig === sig) { if (DEBUG) paint(); return; }
+    sig = nsig;
+    var curKey = cur && cur.it ? key(cur.it) : null;
+    items = pl.items;
+    // drop slides that are gone (keep the one on screen until we move off it)
+    var live = {}; items.forEach(function (it) { live[key(it)] = 1; });
+    Object.keys(slides).forEach(function (k) {
+      if (!live[k] && (!cur || slides[k] !== cur)) { slides[k].el.remove(); delete slides[k]; }
+    });
+    if (!items.length) { if (cur) { cur.el.classList.remove('on'); cur = null; } clearTimeout(timer); idx = -1; if (DEBUG) paint(); return; }
+    var at = curKey ? items.findIndex(function (it) { return key(it) === curKey; }) : -1;
+    if (at >= 0) {                                                   // current item still valid: keep playing
+      idx = at;
+      if (items.length === 1) { clearTimeout(timer); } else if (!timer) { show(at); }
+      if (cur && slides[curKey]) { /* leave on screen */ }
+    } else {
+      if (cur) { var old = cur; cur = null; setTimeout(function () { if (old.el.parentNode) { old.el.classList.remove('on'); } }, FADE + 80); }
+      show(0);
+    }
+  }
+
+  // Instant mode: ask the local server to answer the moment the playlist changes (push, stop, schedule edit).
+  // If the server has no such endpoint (the cloud copy) it falls back to the normal 30 s polling.
+  var useWait = false, hash = '';
+  function poll() {
+    var url = useWait ? '/l/' + token + '/wait?h=' + encodeURIComponent(hash) : BASE + '/l/' + token + '/playlist.json?t=' + Date.now();
+    var gotHash = '';
+    fetch(url, { cache: 'no-store' })
+      .then(function (r) {
+        if (useWait && r.status === 404) { useWait = false; return null; }
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        gotHash = r.headers.get('x-pl-hash') || '';
+        return r.json();
+      })
+      .then(function (pl) {
+        if (!pl) { poll(); return; }
+        pollFails = 0; try { localStorage.setItem(CACHE_KEY, JSON.stringify(pl)); } catch (e) {} apply(pl);
+        if (useWait && gotHash) { hash = gotHash; setTimeout(poll, 300); return; }
+        // The server says when something is about to change (a scheduled start or end). Ask again at that
+        // moment instead of waiting out the normal 30 s, so schedules switch on the minute. It sends a
+        // delay (not a clock time), so a wrong clock on this screen can't throw it off.
+        var wait = (pl.poll || 30) * 1000;
+        if (typeof pl.refreshIn === 'number') wait = Math.min(wait, Math.max(1000, pl.refreshIn + 400));
+        setTimeout(poll, wait);
+      })
+      .catch(function (e) {
+        // keep playing the last good list; after 3 straight failures, tell the admin (if we can reach it at all)
+        if (++pollFails >= 3) report('playlist', 'Playlist unreachable ' + pollFails + ' times in a row', e && e.message);
+        setTimeout(poll, 15000);
+      });
+  }
+
+  try { var last = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null'); if (last && last.items) apply(last); } catch (e) {}
+  poll();
+})();
+</script>
+</body>
+</html>
