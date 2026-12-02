@@ -207,7 +207,7 @@
   // If the server has no such endpoint (the cloud copy) it falls back to the normal 30 s polling.
   var useWait = false, hash = '';
   function poll() {
-    var url = useWait ? '/l/' + token + '/wait?h=' + encodeURIComponent(hash) : BASE + '/l/' + token + '/playlist.json?t=' + Date.now();
+    var url = useWait ? '/l/' + token + '/wait?h=' + encodeURIComponent(hash) : 'https://raw.githubusercontent.com/sassjason/html-testing/main/l/' + token + '/playlist.json?t=' + Date.now();
     var gotHash = '';
     fetch(url, { cache: 'no-store' })
       .then(function (r) {
